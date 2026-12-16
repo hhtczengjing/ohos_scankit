@@ -1,0 +1,14 @@
+{
+  "name": "@devzeng/scankit",
+  "version": "0.1.0",
+  "description": "WeChat-style full-screen barcode scanner with WeChat QR priority for HarmonyOS.",
+  "keywords": ["scan", "qrcode", "barcode", "wechat"],
+  "main": "Index.ets",
+  "author": "zengjing <hhtczengjing@gmail.com>",
+  "license": "MIT",
+  "homepage": "https://github.com/hhtczengjing/ohos_scankit",
+  "repository": "https://github.com/hhtczengjing/ohos_scankit.git",
+  "dependencies": {
+    "@devzeng/wechat_qrcode": "^0.1.1"
+  }
+}

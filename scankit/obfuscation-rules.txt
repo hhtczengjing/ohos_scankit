@@ -1,0 +1,3 @@
+-keep-global-name
+-keep-property-name
+value format scanType source rawBytes center corners

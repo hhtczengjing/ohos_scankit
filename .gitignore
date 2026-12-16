@@ -1,0 +1,62 @@
+# macOS
+.DS_Store
+
+# DevEco Studio / IntelliJ
+.idea/
+*.iml
+local.properties
+/.clangd
+/.clang-tidy
+
+# hvigor / ohpm
+.hvigor/
+oh_modules/
+node_modules/
+**/build/
+**/.preview/
+**/.test/
+**/.appanalyzer/
+**/BuildProfile.ets
+**/src/main/ets/generated/
+
+# 工程级构建配置包含本机证书路径和密码密文，仅提交示例模板
+/build-profile.json5
+
+# Native / OpenCV 本地产物
+.cxx/
+.externalNativeBuild/
+**/CMakeCache.txt
+**/CMakeFiles/
+**/cmake_install.cmake
+/.build/
+
+# 签名材料
+*.p12
+*.p7b
+*.cer
+*.csr
+*.jks
+*.keystore
+
+# 日志与诊断
+logs/
+*.log
+report.[0-9]*.[0-9]*.[0-9]*.[0-9]*.json
+
+# 测试与覆盖率
+coverage/
+*.lcov
+.nyc_output/
+
+# Node / TypeScript 工具缓存
+*.tsbuildinfo
+.npm/
+.eslintcache
+.stylelintcache
+.cache/
+.temp/
+
+# 本地环境变量
+.env
+.env.*
+!.env.example

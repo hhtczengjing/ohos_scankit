@@ -1,0 +1,11 @@
+{
+  "name": "entry",
+  "version": "0.1.0",
+  "description": "Demo for @devzeng/scankit.",
+  "main": "",
+  "author": "zengjing",
+  "license": "MIT",
+  "dependencies": {
+    "@devzeng/scankit": "file:../scankit"
+  }
+}
