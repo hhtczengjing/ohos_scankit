@@ -9,6 +9,6 @@
   "homepage": "https://github.com/hhtczengjing/ohos_scankit",
   "repository": "https://github.com/hhtczengjing/ohos_scankit.git",
   "dependencies": {
-    "@devzeng/wechat_qrcode": "^0.1.1"
+    "@devzeng/wechat_qrcode": "^0.1.0"
   }
 }
