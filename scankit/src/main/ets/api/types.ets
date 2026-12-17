@@ -75,6 +75,7 @@ export interface ScanKitOptions {
   vibrateOnSuccess?: boolean;
   title?: string;
   hint?: string;
+  /** Theme color for scan line/corners, selection markers and active actions. */
   accentColor?: string;
   /** Camera scan UI. Defaults to 'fullScreen'; 'frame' keeps the dimmed scan frame. */
   scanMode?: ScanMode;

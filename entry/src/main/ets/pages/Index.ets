@@ -19,6 +19,7 @@ struct Index {
   @State private qrOnly: boolean = false;
   @State private fullScreen: boolean = true;
   @State private autoZoom: boolean = true;
+  @State private accentColor: string = '#07C160';
   @State private busy: boolean = false;
   @State private status: string = '点击下方按钮开始扫码';
   @State private statusIsError: boolean = false;
@@ -39,6 +40,7 @@ struct Index {
       title: '扫一扫',
       scanMode: this.fullScreen ? 'fullScreen' : 'frame',
       autoZoom: this.autoZoom,
+      accentColor: this.accentColor,
     };
   }
 
@@ -168,6 +170,25 @@ struct Index {
     .padding({ top: 10, bottom: 10 })
   }
 
+  @Builder
+  colorDot(color: string) {
+    Stack() {
+      Circle({ width: 28, height: 28 })
+        .fill(color)
+      if (this.accentColor === color) {
+        Text('✓')
+          .fontSize(14)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(Color.White)
+      }
+    }
+    .width(36)
+    .height(36)
+    .onClick(() => {
+      this.accentColor = color;
+    })
+  }
+
   build() {
     Scroll() {
       Column({ space: 18 }) {
@@ -186,7 +207,7 @@ struct Index {
         .margin({ top: 50 })
 
         Column() {
-          this.switchRow('多码识别', '发现多个码时显示标记和列表', this.multiMode, (on) => {
+          this.switchRow('多码识别', '发现多个码时停止相机并点选标记', this.multiMode, (on) => {
             this.multiMode = on;
           })
           Divider().color('#EEF0F3')
@@ -209,6 +230,28 @@ struct Index {
           this.switchRow('自动拉近', '远处二维码识别失败时自动放大', this.autoZoom, (on) => {
             this.autoZoom = on;
           })
+          Divider().color('#EEF0F3')
+          Row() {
+            Column({ space: 3 }) {
+              Text('主题配色')
+                .fontSize(15)
+                .fontColor('#1F2937')
+              Text('应用于扫描线、标记和强调按钮')
+                .fontSize(12)
+                .fontColor('#8A94A6')
+            }
+            .alignItems(HorizontalAlign.Start)
+            .layoutWeight(1)
+            Row({ space: 4 }) {
+              this.colorDot('#07C160')
+              this.colorDot('#0A59F7')
+              this.colorDot('#7A5AF8')
+              this.colorDot('#F79009')
+              this.colorDot('#F04438')
+            }
+          }
+          .width('100%')
+          .padding({ top: 10, bottom: 10 })
         }
         .width('100%')
         .padding({ left: 16, right: 16 })
@@ -218,7 +261,7 @@ struct Index {
         Button(this.busy ? '处理中…' : (this.fullScreen ? '打开全屏扫码' : '打开框式扫码'))
           .width('100%')
           .height(50)
-          .backgroundColor('#07C160')
+          .backgroundColor(this.accentColor)
           .fontColor(Color.White)
           .fontSize(16)
           .enabled(!this.busy)

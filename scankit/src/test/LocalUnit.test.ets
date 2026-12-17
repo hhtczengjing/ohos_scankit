@@ -17,6 +17,10 @@ import {
   AutoZoomController,
   calculateAutoZoomTarget,
 } from '../main/ets/core/AutoZoomController';
+import {
+  calculateContainLayout,
+  mapImageNormalizedPoint,
+} from '../main/ets/geometry/ImageLayout';
 
 const ZOOM_VIEWPORT_WIDTH = 360;
 const ZOOM_VIEWPORT_HEIGHT = 780;
@@ -265,6 +269,43 @@ export default function localUnitTest(): void {
       disabled.reset();
       expect(disabled.onEmptyFrame([centeredSmallQuad()],
         ZOOM_VIEWPORT_WIDTH, ZOOM_VIEWPORT_HEIGHT, 0) === undefined).assertTrue();
+    });
+  });
+
+  describe('ImageLayout', () => {
+    it('centers a landscape image inside a tall viewport', 0, () => {
+      const layout = calculateContainLayout(680, 370, 360, 780);
+      expect(layout !== undefined).assertTrue();
+      if (layout === undefined) {
+        return;
+      }
+      expect(Math.abs(layout.width - 360) < 0.001).assertTrue();
+      expect(layout.offsetX).assertEqual(0);
+      expect(layout.height > 195 && layout.height < 196).assertTrue();
+      expect(layout.offsetY > 292 && layout.offsetY < 293).assertTrue();
+
+      const center = mapImageNormalizedPoint({ x: 0.5, y: 0.5 }, layout);
+      expect(Math.abs(center.x - 180) < 0.001).assertTrue();
+      expect(Math.abs(center.y - 390) < 0.001).assertTrue();
+    });
+
+    it('centers a portrait image inside a wide viewport', 0, () => {
+      const layout = calculateContainLayout(1080, 1920, 780, 360);
+      expect(layout !== undefined).assertTrue();
+      if (layout === undefined) {
+        return;
+      }
+      expect(layout.offsetY).assertEqual(0);
+      expect(Math.abs(layout.height - 360) < 0.001).assertTrue();
+      expect(Math.abs(layout.width - 202.5) < 0.001).assertTrue();
+      expect(Math.abs(layout.offsetX - 288.75) < 0.001).assertTrue();
+    });
+
+    it('rejects invalid image or viewport dimensions', 0, () => {
+      expect(calculateContainLayout(0, 370, 360, 780) === undefined).assertTrue();
+      expect(calculateContainLayout(680, 0, 360, 780) === undefined).assertTrue();
+      expect(calculateContainLayout(680, 370, 0, 780) === undefined).assertTrue();
+      expect(calculateContainLayout(680, 370, 360, Number.NaN) === undefined).assertTrue();
     });
   });
 }

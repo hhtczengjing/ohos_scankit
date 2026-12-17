@@ -29,8 +29,28 @@ export async function pickImageUri(): Promise<string | undefined> {
   return result.photoUris[0];
 }
 
+export interface GalleryDecodeOutcome {
+  results: ScanCodeResult[];
+  imageWidth: number;
+  imageHeight: number;
+  orientation: number;
+}
+
+interface ImageMetadata {
+  width: number;
+  height: number;
+  orientation: number;
+}
+
 export async function decodeImageUri(context: common.Context, uri: string,
                                      options: ResolvedScanKitOptions): Promise<ScanCodeResult[]> {
+  const outcome = await decodeImageUriWithMetadata(context, uri, options);
+  return outcome.results;
+}
+
+export async function decodeImageUriWithMetadata(context: common.Context, uri: string,
+                                                 options: ResolvedScanKitOptions): Promise<GalleryDecodeOutcome> {
+  const metadata = await readImageMetadata(uri);
   const shouldUseWechat = options.enableWechatQr && hasQrFormat(options);
   let wechatResults: ScanCodeResult[] = [];
   if (shouldUseWechat) {
@@ -43,7 +63,12 @@ export async function decodeImageUri(context: common.Context, uri: string,
   }
 
   if (isQrOnly(options) && wechatResults.length > 0) {
-    return wechatResults;
+    return {
+      results: normalizeGalleryGeometry(wechatResults, metadata),
+      imageWidth: metadata.width,
+      imageHeight: metadata.height,
+      orientation: metadata.orientation,
+    };
   }
 
   let scanKitResults: ScanCodeResult[] = [];
@@ -53,7 +78,7 @@ export async function decodeImageUri(context: common.Context, uri: string,
       enableMultiMode: true,
       enableAlbum: false,
     });
-    scanKitResults = mapScanKitResults(results);
+    scanKitResults = mapScanKitResults(results, metadata, metadata.orientation === 1);
   } catch (error) {
     if (wechatResults.length === 0) {
       throw toScanKitError(error as Object, ScanErrorCode.INTERNAL,
@@ -61,7 +86,66 @@ export async function decodeImageUri(context: common.Context, uri: string,
     }
     console.warn(`ScanKit image decoding failed after WeChat hit: ${String(error)}`);
   }
-  return mergeFrameCodes(wechatResults.concat(scanKitResults));
+  const merged = mergeFrameCodes(wechatResults.concat(scanKitResults));
+  return {
+    results: normalizeGalleryGeometry(merged, metadata),
+    imageWidth: metadata.width,
+    imageHeight: metadata.height,
+    orientation: metadata.orientation,
+  };
+}
+
+function normalizeGalleryGeometry(results: ScanCodeResult[],
+                                  metadata: ImageMetadata): ScanCodeResult[] {
+  if (metadata.orientation === 1) {
+    return results;
+  }
+  // EXIF rotation behavior differs between ScanKit, WeChat and the Image
+  // component. Do not risk misplaced markers; the caller offers a text list
+  // for these results instead.
+  return results.map((result: ScanCodeResult): ScanCodeResult => {
+    return {
+      value: result.value,
+      format: result.format,
+      scanType: result.scanType,
+      source: result.source,
+      rawBytes: result.rawBytes,
+    };
+  });
+}
+
+async function readImageMetadata(uri: string): Promise<ImageMetadata> {
+  let file: fs.File | undefined;
+  let source: image.ImageSource | undefined;
+  try {
+    file = fs.openSync(uri, fs.OpenMode.READ_ONLY);
+    source = image.createImageSource(file.fd);
+    const info = await source.getImageInfo(0);
+    const orientation = await readOrientation(source);
+    return {
+      width: info.size.width,
+      height: info.size.height,
+      orientation: orientation,
+    };
+  } catch (error) {
+    console.warn(`Read gallery image metadata failed: ${String(error)}`);
+    return { width: 0, height: 0, orientation: 1 };
+  } finally {
+    if (source !== undefined) {
+      try {
+        await source.release();
+      } catch (error) {
+        console.warn(`Release metadata ImageSource failed: ${String(error)}`);
+      }
+    }
+    if (file !== undefined) {
+      try {
+        fs.closeSync(file);
+      } catch (error) {
+        console.warn(`Close metadata file failed: ${String(error)}`);
+      }
+    }
+  }
 }
 
 function hasQrFormat(options: ResolvedScanKitOptions): boolean {
@@ -165,23 +249,59 @@ function mapWechatResults(results: QrCodeResult[], width: number,
   return mapped;
 }
 
-function mapScanKitResults(results: scanBarcode.ScanResult[]): ScanCodeResult[] {
+function mapScanKitResults(results: scanBarcode.ScanResult[], metadata: ImageMetadata,
+                           includeGeometry: boolean): ScanCodeResult[] {
   const mapped: ScanCodeResult[] = [];
   for (const result of results) {
     if (result.originalValue.length === 0) {
       continue;
     }
-    // ScanKit's image-result rectangle uses source-image coordinates and its
-    // orientation behavior differs by source. Omit geometry rather than expose
-    // incorrect normalized positions.
+    const corners = includeGeometry
+      ? scanKitResultCorners(result, metadata.width, metadata.height)
+      : undefined;
     mapped.push({
       value: result.originalValue,
       format: fromSystemScanType(result.scanType),
       scanType: result.scanType,
       source: 'scankit',
+      center: corners !== undefined ? average(corners) : undefined,
+      corners: corners,
+      bounds: corners !== undefined ? bounds(corners) : undefined,
     });
   }
   return mapped;
+}
+
+function scanKitResultCorners(result: scanBarcode.ScanResult, width: number,
+                              height: number): ScanPoint[] | undefined {
+  if (width <= 0 || height <= 0) {
+    return undefined;
+  }
+  if (result.cornerPoints !== undefined && result.cornerPoints.length >= 4) {
+    const points: ScanPoint[] = [];
+    for (const point of result.cornerPoints) {
+      if (!Number.isFinite(point.x) || !Number.isFinite(point.y)) {
+        return undefined;
+      }
+      points.push({ x: point.x / width, y: point.y / height });
+    }
+    return points;
+  }
+  const rect = result.scanCodeRect;
+  if (rect === undefined) {
+    return undefined;
+  }
+  if (!Number.isFinite(rect.left) || !Number.isFinite(rect.top) ||
+      !Number.isFinite(rect.right) || !Number.isFinite(rect.bottom) ||
+      rect.right <= rect.left || rect.bottom <= rect.top) {
+    return undefined;
+  }
+  return [
+    { x: rect.left / width, y: rect.top / height },
+    { x: rect.right / width, y: rect.top / height },
+    { x: rect.right / width, y: rect.bottom / height },
+    { x: rect.left / width, y: rect.bottom / height },
+  ];
 }
 
 function average(points: ScanPoint[]): ScanPoint | undefined {

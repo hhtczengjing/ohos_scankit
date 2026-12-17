@@ -6,6 +6,8 @@ import { scanFormatLabel } from '../core/ScanFormatMapper';
 export struct CodeSelectionList {
   @Prop tracks: TrackedCode[] = [];
   @Prop selectedTrackId: number = -1;
+  @Prop headerText: string = '';
+  @Prop showRescan: boolean = true;
   accentColor: string = '#0A59F7';
   onSelect: (track: TrackedCode) => void = () => {};
   onRescan: () => void = () => {};
@@ -17,17 +19,21 @@ export struct CodeSelectionList {
   build() {
     Column() {
       Row() {
-        Text(`发现 ${this.tracks.length} 个码，点击选择`)
+        Text(this.headerText.length > 0
+          ? this.headerText
+          : `发现 ${this.tracks.length} 个码，点击选择`)
           .fontSize(14)
           .fontColor(Color.White)
           .layoutWeight(1)
-        Text('重新扫描')
-          .fontSize(13)
-          .fontColor(this.accentColor)
-          .padding({ left: 8, top: 6, bottom: 6 })
-          .onClick(() => {
-            this.onRescan();
-          })
+        if (this.showRescan) {
+          Text('重新扫描')
+            .fontSize(13)
+            .fontColor(this.accentColor)
+            .padding({ left: 8, top: 6, bottom: 6 })
+            .onClick(() => {
+              this.onRescan();
+            })
+        }
       }
       .width('100%')
       .padding({ left: 16, right: 12, top: 10, bottom: 6 })

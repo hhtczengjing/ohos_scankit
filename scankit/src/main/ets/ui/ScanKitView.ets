@@ -1,19 +1,20 @@
 import { common } from '@kit.AbilityKit';
 import { window } from '@kit.ArkUI';
+import { image } from '@kit.ImageKit';
 import {
   ResolvedScanKitOptions,
   ScanCodeResult,
   ScanKitOptions,
+  ScanPoint,
   resolveScanKitOptions,
 } from '../api/types';
 import { ScanErrorCode, ScanKitError } from '../api/errors';
 import { requestCameraPermission, openApplicationSettings } from '../core/PermissionHelper';
 import { ScanSession, ScanViewState } from '../core/ScanSession';
 import { TrackedCode } from '../core/CodeTracker';
-import { pickImageUri, decodeImageUri } from '../core/GalleryDecoder';
+import { pickImageUri, decodeImageUriWithMetadata } from '../core/GalleryDecoder';
 import { getWindowInsets, restoreStatusBar, setScannerStatusBar } from '../core/WindowInsets';
-import { isPointVisible } from '../geometry/PreviewTransform';
-import { CodeMarker } from './CodeMarker';
+import { calculateContainLayout, ImageContainLayout, mapImageNormalizedPoint } from '../geometry/ImageLayout';
 import { CodeSelectionList } from './CodeSelectionList';
 import { ScanFrameOverlay } from './ScanFrameOverlay';
 import { FullScreenScanLine } from './FullScreenScanLine';
@@ -59,6 +60,11 @@ export struct ScanKitView {
   @State private torchOn: boolean = false;
   @State private galleryBusy: boolean = false;
   @State private gallerySelection: boolean = false;
+  @State private galleryImageUri: string = '';
+  @State private galleryImageWidth: number = 0;
+  @State private galleryImageHeight: number = 0;
+  @State private galleryImageOrientation: number = 1;
+  @State private selectionSnapshot?: image.PixelMap = undefined;
   @State private selectedTrackId: number = -1;
   @State private errorMessage: string = '';
   @State private topInset: number = 0;
@@ -90,6 +96,17 @@ export struct ScanKitView {
           return;
         }
         this.viewState = state;
+        if (state === 'starting' || state === 'scanning') {
+          this.resetSelectionView();
+        }
+        if (state === 'starting') {
+          // A new camera session starts with the flash off even when the
+          // previous session was stopped while the torch was enabled.
+          this.torchOn = false;
+        }
+        if (state === 'finished' || state === 'idle' || state === 'error') {
+          this.releaseSelectionSnapshot();
+        }
         if (state === 'error') {
           this.startRequested = false;
           this.errorMessage = message ?? '相机启动失败，请重试。';
@@ -116,6 +133,19 @@ export struct ScanKitView {
           : new ScanKitError(ScanErrorCode.CAMERA_UNAVAILABLE, String(error));
         this.onError(scanError);
       },
+      onSelectionSnapshot: (snapshot: image.PixelMap | undefined): void => {
+        if (!this.alive) {
+          if (snapshot !== undefined) {
+            void snapshot.release();
+          }
+          return;
+        }
+        const previous = this.selectionSnapshot;
+        this.selectionSnapshot = snapshot;
+        if (previous !== undefined) {
+          void previous.release();
+        }
+      },
     });
     this.controller?.attach(this.session);
     void this.checkPermission();
@@ -129,6 +159,7 @@ export struct ScanKitView {
   aboutToDisappear(): void {
     this.alive = false;
     this.clearSelectionTimer();
+    this.releaseSelectionSnapshot();
     if (this.session !== undefined) {
       this.controller?.detach(this.session);
     }
@@ -161,8 +192,7 @@ export struct ScanKitView {
           return;
         }
         const state = this.session?.getState();
-        if (state === 'scanning' || state === 'settling' || state === 'starting' ||
-            state === 'selecting') {
+        if (state === 'scanning' || state === 'settling' || state === 'starting') {
           this.resumeAfterForeground = true;
           void this.session?.pauseForGallery();
         }
@@ -230,6 +260,7 @@ export struct ScanKitView {
       return;
     }
     this.cancelDelivered = true;
+    this.clearSelectionTimer();
     await this.session?.stop();
     this.onCancel();
   }
@@ -249,9 +280,7 @@ export struct ScanKitView {
       return;
     }
     this.galleryBusy = true;
-    this.gallerySelection = false;
-    this.selectedTrackId = -1;
-    this.clearSelectionTimer();
+    this.resetSelectionView();
     await this.session.pauseForGallery();
     try {
       const uri = await pickImageUri();
@@ -262,7 +291,8 @@ export struct ScanKitView {
         await this.session.resumeAfterGallery();
         return;
       }
-      const results = await decodeImageUri(this.context, uri, this.resolved);
+      const gallery = await decodeImageUriWithMetadata(this.context, uri, this.resolved);
+      const results = gallery.results;
       if (!this.alive) {
         return;
       }
@@ -271,6 +301,10 @@ export struct ScanKitView {
         await this.session.resumeAfterGallery();
         return;
       }
+      this.galleryImageUri = uri;
+      this.galleryImageWidth = gallery.imageWidth;
+      this.galleryImageHeight = gallery.imageHeight;
+      this.galleryImageOrientation = gallery.orientation;
       this.gallerySelection = true;
       this.selectedTrackId = -1;
       if (!this.resolved.multiMode && results.length > 1) {
@@ -293,10 +327,27 @@ export struct ScanKitView {
   }
 
   private rescan(): void {
+    this.resetSelectionView();
+    void this.session?.rescan();
+  }
+
+  private resetSelectionView(): void {
     this.gallerySelection = false;
+    this.galleryImageUri = '';
+    this.galleryImageWidth = 0;
+    this.galleryImageHeight = 0;
+    this.galleryImageOrientation = 1;
     this.selectedTrackId = -1;
     this.clearSelectionTimer();
-    void this.session?.rescan();
+    this.releaseSelectionSnapshot();
+  }
+
+  private releaseSelectionSnapshot(): void {
+    const snapshot = this.selectionSnapshot;
+    this.selectionSnapshot = undefined;
+    if (snapshot !== undefined) {
+      void snapshot.release();
+    }
   }
 
   private selectTrack(track: TrackedCode): void {
@@ -326,24 +377,72 @@ export struct ScanKitView {
     }
   }
 
+  private galleryLayout(): ImageContainLayout | undefined {
+    if (!this.gallerySelection || this.galleryImageOrientation !== 1) {
+      return undefined;
+    }
+    return calculateContainLayout(this.galleryImageWidth, this.galleryImageHeight,
+      this.viewportWidth, this.viewportHeight);
+  }
+
+  private markerPoint(track: TrackedCode): ScanPoint | undefined {
+    const center = track.result.center;
+    if (center === undefined || !Number.isFinite(center.x) || !Number.isFinite(center.y)) {
+      return undefined;
+    }
+    if (!this.gallerySelection) {
+      return {
+        x: center.x * this.viewportWidth,
+        y: center.y * this.viewportHeight,
+      };
+    }
+    const layout = this.galleryLayout();
+    if (layout === undefined) {
+      return undefined;
+    }
+    return mapImageNormalizedPoint(center, layout);
+  }
+
   private markerX(track: TrackedCode): number {
-    return (track.result.center?.x ?? 0) * this.viewportWidth;
+    return this.markerPoint(track)?.x ?? 0;
   }
 
   private markerY(track: TrackedCode): number {
-    return (track.result.center?.y ?? 0) * this.viewportHeight;
+    return this.markerPoint(track)?.y ?? 0;
   }
 
   private markerVisible(track: TrackedCode): boolean {
-    return track.result.center !== undefined && isPointVisible(track.result.center);
+    const point = this.markerPoint(track);
+    if (point === undefined) {
+      return false;
+    }
+    const marginX = this.viewportWidth * 0.08;
+    const marginY = this.viewportHeight * 0.08;
+    return point.x >= -marginX && point.x <= this.viewportWidth + marginX &&
+      point.y >= -marginY && point.y <= this.viewportHeight + marginY;
   }
 
-  private selectionPanelHeight(): number {
-    return Math.min(230, 54 * this.tracks.length + 54);
+  private unpositionedTracks(): TrackedCode[] {
+    if (this.viewState !== 'selecting') {
+      return [];
+    }
+    const unresolved: TrackedCode[] = [];
+    for (const track of this.tracks) {
+      if (!this.markerVisible(track)) {
+        unresolved.push(track);
+      }
+    }
+    return unresolved;
   }
 
-  private selectionVisible(): boolean {
-    return this.viewState === 'selecting' && this.tracks.length > 0;
+  private markerVisibility(track: TrackedCode): Visibility {
+    const visible = this.markerVisible(track) &&
+      !(this.selectedTrackId >= 0 && this.selectedTrackId !== track.id);
+    return visible ? Visibility.Visible : Visibility.None;
+  }
+
+  private fallbackPanelHeight(count: number): number {
+    return Math.min(230, 54 * count + 54);
   }
 
   @Builder
@@ -351,6 +450,10 @@ export struct ScanKitView {
     Row() {
       if (this.resolved.showClose) {
         Stack() {
+          if (this.gallerySelection) {
+            Circle({ width: 36, height: 36 })
+              .fill('rgba(0, 0, 0, 0.38)')
+          }
           Image($rawfile('icons/close.svg'))
             .width(22)
             .height(22)
@@ -375,11 +478,49 @@ export struct ScanKitView {
     .height(48)
     .padding({ left: 4, right: 4 })
     .position({ x: 0, y: this.topInset + 4 })
+    .zIndex(20)
+  }
+
+  @Builder
+  selectionHint() {
+    Row() {
+      Text(this.gallerySelection ? '点击图片上的标记选择要打开的码' : '扫描到多个码，请选择一个打开')
+        .fontSize(14)
+        .fontColor(Color.White)
+        .textAlign(TextAlign.Center)
+        .padding({ left: 14, right: 14, top: 8, bottom: 8 })
+        .backgroundColor('rgba(0, 0, 0, 0.38)')
+        .borderRadius(18)
+    }
+    .width('100%')
+    .justifyContent(FlexAlign.Center)
+    .position({ x: 0, y: this.topInset + 64 })
+    .hitTestBehavior(HitTestMode.Transparent)
+    .zIndex(20)
+  }
+
+  @Builder
+  rescanAction() {
+    Row() {
+      Text('重新扫描')
+        .fontSize(14)
+        .fontColor(Color.White)
+        .padding({ left: 22, right: 22, top: 10, bottom: 10 })
+        .backgroundColor('rgba(0, 0, 0, 0.58)')
+        .borderRadius(20)
+        .onClick(() => {
+          this.rescan();
+        })
+    }
+    .width('100%')
+    .justifyContent(FlexAlign.Center)
+    .position({ x: 0, y: this.viewportHeight - this.bottomInset - 62 })
+    .zIndex(20)
   }
 
   @Builder
   bottomControls() {
-    Row({ space: 44 }) {
+    Row({ space: 72 }) {
       if (this.resolved.showTorch) {
         Column({ space: 7 }) {
           Stack() {
@@ -422,6 +563,7 @@ export struct ScanKitView {
     .justifyContent(FlexAlign.Center)
     .width('100%')
     .position({ x: 0, y: this.viewportHeight - this.bottomInset - 104 })
+    .zIndex(15)
   }
 
   @Builder
@@ -518,6 +660,33 @@ export struct ScanKitView {
           .onDestroy(() => {
             this.surfaceReady = false;
           })
+          .visibility(this.viewState === 'selecting' ? Visibility.Hidden : Visibility.Visible)
+      }
+
+      if (this.viewState === 'selecting' && !this.gallerySelection &&
+          this.selectionSnapshot !== undefined) {
+        Image(this.selectionSnapshot)
+          .width('100%')
+          .height('100%')
+          .objectFit(ImageFit.Cover)
+      }
+
+      if (this.gallerySelection && this.viewState === 'selecting' &&
+          this.galleryImageUri.length > 0) {
+        Image(this.galleryImageUri)
+          .width('100%')
+          .height('100%')
+          .objectFit(ImageFit.Contain)
+          .backgroundColor(Color.Black)
+      }
+
+      if (this.viewState === 'selecting' && !this.gallerySelection) {
+        Column()
+          .width('100%')
+          .height('100%')
+          .backgroundColor('rgba(0, 0, 0, 0.5)')
+          .hitTestBehavior(HitTestMode.Transparent)
+          .zIndex(1)
       }
 
       if (this.resolved.scanMode === 'frame' &&
@@ -540,26 +709,38 @@ export struct ScanKitView {
         })
       }
 
-      if (!this.gallerySelection) {
-        ForEach(this.tracks, (track: TrackedCode) => {
-          if (this.markerVisible(track)) {
-            CodeMarker({
-              selected: this.selectedTrackId === track.id,
-              onTap: () => {
-                this.selectTrack(track);
-              },
+      if (this.viewState === 'selecting') {
+        Stack() {
+          ForEach(this.tracks, (track: TrackedCode) => {
+            Stack() {
+              Circle({ width: 32, height: 32 })
+                .fill(this.resolved.accentColor)
+                .stroke(Color.White)
+                .strokeWidth(1.5)
+              Text('→')
+                .fontSize(20)
+                .fontColor(Color.White)
+                .textAlign(TextAlign.Center)
+            }
+            .width(32)
+            .height(32)
+            .position({ x: this.markerX(track), y: this.markerY(track) })
+            .markAnchor({ x: 16, y: 16 })
+            .visibility(this.markerVisibility(track))
+            .scale({
+              x: this.selectedTrackId === track.id ? 1.12 : 1,
+              y: this.selectedTrackId === track.id ? 1.12 : 1,
             })
-              .position({ x: this.markerX(track), y: this.markerY(track) })
-              .markAnchor({ x: 20, y: 20 })
-              .visibility(this.selectedTrackId >= 0 && this.selectedTrackId !== track.id
-                ? Visibility.None : Visibility.Visible)
-              .scale({
-                x: this.selectedTrackId === track.id ? 1.12 : 1,
-                y: this.selectedTrackId === track.id ? 1.12 : 1,
-              })
-              .animation({ duration: 180, curve: Curve.EaseOut })
-          }
-        }, (track: TrackedCode): string => `marker_${track.id}`)
+            .animation({ duration: 180, curve: Curve.EaseOut })
+            .onClick(() => {
+              this.selectTrack(track);
+            })
+          }, (track: TrackedCode): string => `marker_${track.id}`)
+        }
+        .width('100%')
+        .height('100%')
+        .hitTestBehavior(HitTestMode.Transparent)
+        .zIndex(10)
       }
 
       if (this.viewState === 'scanning' || this.viewState === 'settling') {
@@ -567,13 +748,18 @@ export struct ScanKitView {
         this.bottomControls()
       } else if (this.viewState === 'selecting') {
         this.topBar()
+        this.selectionHint()
+        if (this.unpositionedTracks().length === 0) {
+          this.rescanAction()
+        }
       }
 
-      if (this.selectionVisible()) {
+      if (this.viewState === 'selecting' && this.unpositionedTracks().length > 0) {
         Column() {
           CodeSelectionList({
-            tracks: this.tracks,
+            tracks: this.unpositionedTracks(),
             selectedTrackId: this.selectedTrackId,
+            headerText: `选择其余 ${this.unpositionedTracks().length} 个码`,
             accentColor: this.resolved.accentColor,
             onSelect: (track: TrackedCode): void => {
               this.selectTrack(track);
@@ -586,7 +772,8 @@ export struct ScanKitView {
         .width('100%')
         .position({
           x: 0,
-          y: this.viewportHeight - this.selectionPanelHeight() - this.bottomInset,
+          y: this.viewportHeight -
+            this.fallbackPanelHeight(this.unpositionedTracks().length) - this.bottomInset,
         })
       }
 

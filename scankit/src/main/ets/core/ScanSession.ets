@@ -1,4 +1,5 @@
 import { common } from '@kit.AbilityKit';
+import { image } from '@kit.ImageKit';
 import { vibrator } from '@kit.SensorServiceKit';
 import {
   ResolvedScanKitOptions,
@@ -8,6 +9,7 @@ import { CameraFrame, CameraFrameSource } from './CameraFrameSource';
 import { RecognitionPipeline, RecognitionStats } from './RecognitionPipeline';
 import { CodeTracker, TrackedCode } from './CodeTracker';
 import { AutoZoomController } from './AutoZoomController';
+import { createCameraFrameSnapshot } from './CameraFrameSnapshot';
 
 export type ScanViewState =
   'idle' | 'starting' | 'scanning' | 'settling' | 'selecting' | 'paused' | 'finished' | 'error';
@@ -17,6 +19,7 @@ export interface ScanSessionCallbacks {
   onTracksChange: (tracks: TrackedCode[]) => void;
   onResult: (result: ScanCodeResult) => void;
   onSessionError: (error: Object) => void;
+  onSelectionSnapshot: (snapshot: image.PixelMap | undefined) => void;
 }
 
 const SETTLE_WINDOW_MS = 420;
@@ -37,6 +40,8 @@ export class ScanSession {
   private surfaceId: string = '';
   private torchEnabled: boolean = false;
   private cameraActive: boolean = false;
+  private cameraPausedForSelection: boolean = false;
+  private lastCodeFrame?: CameraFrame;
   private autoZoom: AutoZoomController;
 
   constructor(context: common.Context, options: ResolvedScanKitOptions,
@@ -65,9 +70,11 @@ export class ScanSession {
   async start(surfaceId: string): Promise<void> {
     this.surfaceId = surfaceId;
     const generation = ++this.generation;
+    this.cameraPausedForSelection = false;
     this.clearSettleTimer();
     this.tracker.clear();
     this.latestCodes = [];
+    this.lastCodeFrame = undefined;
     this.setState('starting');
     this.pipeline = new RecognitionPipeline(this.context, this.options);
     try {
@@ -101,6 +108,7 @@ export class ScanSession {
     this.tracker.clear();
     this.torchEnabled = false;
     this.cameraActive = false;
+    this.cameraPausedForSelection = false;
     this.autoZoom.freeze();
     this.setState('idle');
     await this.camera.stop();
@@ -118,6 +126,7 @@ export class ScanSession {
       await this.setTorch(false);
     }
     this.cameraActive = false;
+    this.cameraPausedForSelection = false;
     await this.camera.stop();
   }
 
@@ -148,7 +157,7 @@ export class ScanSession {
     this.latestCodes = [];
     this.tracker.clear();
     this.callbacks.onTracksChange([]);
-    if (this.cameraActive) {
+    if (this.cameraActive && !this.cameraPausedForSelection) {
       await this.resetAutoZoom();
       if (generation !== this.generation) {
         return;
@@ -210,6 +219,7 @@ export class ScanSession {
         return;
       }
       this.latestCodes = codes;
+      this.lastCodeFrame = frame;
       this.autoZoom.freeze();
       const tracks = this.tracker.update(codes, now);
       this.callbacks.onTracksChange(tracks);
@@ -244,7 +254,7 @@ export class ScanSession {
         this.finishWithResult(this.pickBestCode(codes));
         return;
       }
-      this.setState('selecting');
+      this.enterSelection();
     }, SETTLE_WINDOW_MS);
   }
 
@@ -281,6 +291,7 @@ export class ScanSession {
     // Stop the camera as soon as a result is accepted. The host usually closes
     // or disposes the component immediately; stop() is also safe to call again.
     this.cameraActive = false;
+    this.cameraPausedForSelection = false;
     void this.camera.stop();
   }
 
@@ -293,6 +304,34 @@ export class ScanSession {
     } catch (error) {
       // VIBRATE is optional and must never affect scan result delivery.
       console.warn(`Scan vibration skipped: ${String(error)}`);
+    }
+  }
+
+  private enterSelection(): void {
+    // Invalidate recognition already in flight, but keep the tracks and latest
+    // results visible for the selection page.
+    this.generation++;
+    this.autoZoom.freeze();
+    this.cameraPausedForSelection = true;
+    this.setState('selecting');
+    void this.camera.pauseForSelection();
+    void this.captureSelectionSnapshot(this.generation);
+  }
+
+  private async captureSelectionSnapshot(generation: number): Promise<void> {
+    const frame = this.lastCodeFrame;
+    if (frame === undefined) {
+      return;
+    }
+    try {
+      const snapshot = await createCameraFrameSnapshot(frame, this.camera.cameraOrientation);
+      if (generation !== this.generation || this.state !== 'selecting') {
+        await snapshot.release();
+        return;
+      }
+      this.callbacks.onSelectionSnapshot(snapshot);
+    } catch (error) {
+      console.warn(`Create selection snapshot failed: ${String(error)}`);
     }
   }
 

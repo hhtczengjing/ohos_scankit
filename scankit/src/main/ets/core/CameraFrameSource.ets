@@ -26,7 +26,8 @@ export class CameraFrameSource {
   private session?: camera.PhotoSession;
   private receiver?: image.ImageReceiver;
   private accepting: boolean = false;
-  private readingFrame: boolean = false;
+  private runId: number = 0;
+  private drainRun: number = -1;
   private pendingArrival: boolean = false;
   private lastFrameTime: number = 0;
   private frameLogged: boolean = false;
@@ -75,15 +76,20 @@ export class CameraFrameSource {
       this.cameraInput = manager.createCameraInput(device);
       await this.cameraInput.open();
 
+      const runId = ++this.runId;
       this.accepting = true;
+      this.pendingArrival = false;
       this.lastFrameTime = 0;
       this.receiver.on('imageArrival', () => {
         if (!this.arrivalLogged) {
           this.arrivalLogged = true;
           console.info('First camera imageArrival event.');
         }
+        if (runId !== this.runId || !this.accepting) {
+          return;
+        }
         this.pendingArrival = true;
-        void this.drainFrames();
+        void this.drainFrames(runId);
       });
 
       this.session = manager.createSession(camera.SceneMode.NORMAL_PHOTO) as camera.PhotoSession;
@@ -100,7 +106,28 @@ export class CameraFrameSource {
     }
   }
 
+  /**
+   * Stops the camera session but keeps the preview/output surfaces alive so
+   * the last frame can remain visible on the selection page. Call stop() to
+   * release all resources before a later restart.
+   */
+  async pauseForSelection(): Promise<void> {
+    this.runId++;
+    this.accepting = false;
+    this.pendingArrival = false;
+    this.listener = undefined;
+    const session = this.session;
+    if (session !== undefined) {
+      try {
+        await session.stop();
+      } catch (error) {
+        console.warn(`Pause camera session failed: ${String(error)}`);
+      }
+    }
+  }
+
   async stop(): Promise<void> {
+    this.runId++;
     this.accepting = false;
     this.pendingArrival = false;
     this.listener = undefined;
@@ -285,20 +312,23 @@ export class CameraFrameSource {
     return { profile: best };
   }
 
-  private async drainFrames(): Promise<void> {
-    if (this.readingFrame) {
+  private async drainFrames(runId: number): Promise<void> {
+    if (this.drainRun === runId) {
       return;
     }
-    this.readingFrame = true;
+    // A newer run may supersede an old drain. Its finally block must not
+    // clear the ownership token of the new run.
+    this.drainRun = runId;
     try {
-      while (this.accepting && this.receiver !== undefined && this.pendingArrival) {
+      while (runId === this.runId && this.accepting &&
+             this.receiver !== undefined && this.pendingArrival) {
         this.pendingArrival = false;
         const receiver = this.receiver;
         let nextImage: image.Image | undefined = undefined;
         try {
           nextImage = await this.readNextImage(receiver);
         } catch (error) {
-          if (this.accepting) {
+          if (runId === this.runId && this.accepting) {
             const businessError = error as BusinessError;
             const code = typeof error === 'number' ? error : businessError.code;
             console.warn(`Read camera frame failed: code=${code}, ` +
@@ -307,25 +337,30 @@ export class CameraFrameSource {
           continue;
         }
 
-        const now = Date.now();
-        const shouldRecognize = now - this.lastFrameTime >= 220;
-        if (shouldRecognize) {
-          this.lastFrameTime = now;
-          try {
-            const frame = await this.copyFrame(nextImage);
-            if (frame !== undefined && this.accepting && this.listener !== undefined) {
-              await this.listener(frame);
+        if (runId === this.runId && this.accepting) {
+          const now = Date.now();
+          const shouldRecognize = now - this.lastFrameTime >= 220;
+          if (shouldRecognize) {
+            this.lastFrameTime = now;
+            try {
+              const frame = await this.copyFrame(nextImage);
+              if (frame !== undefined && runId === this.runId &&
+                  this.accepting && this.listener !== undefined) {
+                await this.listener(frame);
+              }
+            } catch (error) {
+              console.warn(`Process camera frame failed: ${String(error)}`);
             }
-          } catch (error) {
-            console.warn(`Process camera frame failed: ${String(error)}`);
           }
         }
         await this.releaseImage(nextImage);
       }
     } finally {
-      this.readingFrame = false;
-      if (this.accepting && this.pendingArrival) {
-        void this.drainFrames();
+      if (this.drainRun === runId) {
+        this.drainRun = -1;
+        if (runId === this.runId && this.accepting && this.pendingArrival) {
+          void this.drainFrames(runId);
+        }
       }
     }
   }
