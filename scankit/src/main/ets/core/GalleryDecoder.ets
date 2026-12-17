@@ -1,10 +1,11 @@
 import { common } from '@kit.AbilityKit';
 import { image } from '@kit.ImageKit';
-import { fileIo as fs } from '@kit.CoreFileKit';
+import { fileIo as fs, fileUri } from '@kit.CoreFileKit';
 import { photoAccessHelper } from '@kit.MediaLibraryKit';
 import { detectBarcode, scanBarcode, scanCore } from '@kit.ScanKit';
 import { QrCodeResult, WeChatQRKit } from '@devzeng/wechat_qrcode';
 import {
+  QrImageSource,
   ResolvedScanKitOptions,
   ScanCodeResult,
   ScanFormat,
@@ -42,14 +43,27 @@ interface ImageMetadata {
   orientation: number;
 }
 
+let temporaryImageCounter = 0;
+
 export async function decodeImageUri(context: common.Context, uri: string,
                                      options: ResolvedScanKitOptions): Promise<ScanCodeResult[]> {
   const outcome = await decodeImageUriWithMetadata(context, uri, options);
   return outcome.results;
 }
 
+export async function decodeImageSourceWithMetadata(context: common.Context,
+                                                     source: QrImageSource,
+                                                     options: ResolvedScanKitOptions,
+                                                     exhaustive: boolean = false): Promise<GalleryDecodeOutcome> {
+  if (typeof source === 'string') {
+    return decodeImageUriWithMetadata(context, source, options, exhaustive);
+  }
+  return decodePixelMapWithMetadata(context, source, options, exhaustive);
+}
+
 export async function decodeImageUriWithMetadata(context: common.Context, uri: string,
-                                                 options: ResolvedScanKitOptions): Promise<GalleryDecodeOutcome> {
+                                                 options: ResolvedScanKitOptions,
+                                                 exhaustive: boolean = false): Promise<GalleryDecodeOutcome> {
   const metadata = await readImageMetadata(uri);
   const shouldUseWechat = options.enableWechatQr && hasQrFormat(options);
   let wechatResults: ScanCodeResult[] = [];
@@ -62,7 +76,7 @@ export async function decodeImageUriWithMetadata(context: common.Context, uri: s
     }
   }
 
-  if (isQrOnly(options) && wechatResults.length > 0) {
+  if (!exhaustive && isQrOnly(options) && wechatResults.length > 0) {
     return {
       results: normalizeGalleryGeometry(wechatResults, metadata),
       imageWidth: metadata.width,
@@ -93,6 +107,122 @@ export async function decodeImageUriWithMetadata(context: common.Context, uri: s
     imageHeight: metadata.height,
     orientation: metadata.orientation,
   };
+}
+
+async function decodePixelMapWithMetadata(context: common.Context, pixelMap: image.PixelMap,
+                                           options: ResolvedScanKitOptions,
+                                           exhaustive: boolean): Promise<GalleryDecodeOutcome> {
+  const info = await pixelMap.getImageInfo();
+  const metadata: ImageMetadata = {
+    width: info.size.width,
+    height: info.size.height,
+    orientation: 1,
+  };
+
+  let wechatResults: ScanCodeResult[] = [];
+  if (options.enableWechatQr && hasQrFormat(options)) {
+    try {
+      await WeChatQRKit.init(context);
+      const qrResults = await WeChatQRKit.detectPixelMap(pixelMap);
+      wechatResults = mapWechatResults(qrResults, metadata.width, metadata.height);
+    } catch (error) {
+      console.warn(`WeChat PixelMap decoding failed; ScanKit fallback: ${String(error)}`);
+    }
+  }
+
+  if (!exhaustive && isQrOnly(options) && wechatResults.length > 0) {
+    return {
+      results: wechatResults,
+      imageWidth: metadata.width,
+      imageHeight: metadata.height,
+      orientation: 1,
+    };
+  }
+
+  let scanKitResults: ScanCodeResult[] = [];
+  let temporaryPath: string | undefined = undefined;
+  try {
+    temporaryPath = await packPixelMapToCache(context, pixelMap);
+    const systemOptions: ResolvedScanKitOptions = {
+      formats: options.formats,
+      multiMode: options.multiMode,
+      autoSelectSingle: options.autoSelectSingle,
+      enableWechatQr: false,
+      showAlbum: options.showAlbum,
+      showTorch: options.showTorch,
+      showClose: options.showClose,
+      vibrateOnSuccess: options.vibrateOnSuccess,
+      title: options.title,
+      hint: options.hint,
+      accentColor: options.accentColor,
+      scanMode: options.scanMode,
+      autoZoom: options.autoZoom,
+    };
+    const systemOutcome = await decodeImageUriWithMetadata(context,
+      fileUri.getUriFromPath(temporaryPath), systemOptions, true);
+    scanKitResults = systemOutcome.results;
+  } catch (error) {
+    if (wechatResults.length === 0) {
+      throw toScanKitError(error as Object, ScanErrorCode.INTERNAL,
+        'Unable to decode the selected PixelMap.');
+    }
+    console.warn(`ScanKit PixelMap fallback failed after WeChat hit: ${String(error)}`);
+  } finally {
+    if (temporaryPath !== undefined) {
+      try {
+        fs.unlinkSync(temporaryPath);
+      } catch (error) {
+        console.warn(`Delete temporary PixelMap image failed: ${String(error)}`);
+      }
+    }
+  }
+
+  return {
+    results: mergeFrameCodes(wechatResults.concat(scanKitResults)),
+    imageWidth: metadata.width,
+    imageHeight: metadata.height,
+    orientation: 1,
+  };
+}
+
+async function packPixelMapToCache(context: common.Context,
+                                   pixelMap: image.PixelMap): Promise<string> {
+  const path = `${context.cacheDir}/scankit_qr_${Date.now()}_${temporaryImageCounter++}.jpg`;
+  let file: fs.File | undefined = undefined;
+  let packer: image.ImagePacker | undefined = undefined;
+  try {
+    file = fs.openSync(path, fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE | fs.OpenMode.TRUNC);
+    packer = image.createImagePacker();
+    await packer.packToFile(pixelMap, file.fd, {
+      format: 'image/jpeg',
+      quality: 95,
+    });
+    fs.closeSync(file.fd);
+    file = undefined;
+    return path;
+  } catch (error) {
+    try {
+      fs.unlinkSync(path);
+    } catch (unlinkError) {
+      // Ignore cleanup failure and rethrow the original packing error.
+    }
+    throw new Error(String(error));
+  } finally {
+    if (file !== undefined) {
+      try {
+        fs.closeSync(file.fd);
+      } catch (error) {
+        console.warn(`Close temporary image file failed: ${String(error)}`);
+      }
+    }
+    if (packer !== undefined) {
+      try {
+        await packer.release();
+      } catch (error) {
+        console.warn(`Release image packer failed: ${String(error)}`);
+      }
+    }
+  }
 }
 
 function normalizeGalleryGeometry(results: ScanCodeResult[],

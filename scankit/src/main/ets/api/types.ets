@@ -1,3 +1,4 @@
+import { image } from '@kit.ImageKit';
 import { scanCore } from '@kit.ScanKit';
 
 /**
@@ -25,6 +26,24 @@ export enum ScanFormat {
 }
 
 export type ScanEngineSource = 'wechat' | 'scankit';
+
+/** Local image URI or a caller-owned PixelMap. Network URLs are not accepted. */
+export type QrImageSource = string | image.PixelMap;
+
+/**
+ * QR image APIs accept the same option surface as the scanner. Defaults come
+ * from resolveScanKitOptions() and ScanKit.setDefaultOptions().
+ */
+export type QrImageOptions = ScanKitOptions;
+export type QrImageRecognizeOptions = ScanKitOptions;
+
+export type QrImageRecognitionStatus = 'selected' | 'none' | 'canceled';
+
+export interface QrImageRecognitionOutcome {
+  status: QrImageRecognitionStatus;
+  /** Present only when status is 'selected'. */
+  result?: ScanCodeResult;
+}
 
 /** Camera scanning visual style. */
 export type ScanMode = 'frame' | 'fullScreen';
@@ -104,6 +123,26 @@ export interface ScanKitViewCallbacks {
   onResultsChange?: (results: ScanCodeResult[]) => void;
   onCancel?: () => void;
   onError?: (error: Object) => void;
+}
+
+/** Merges global defaults with per-call overrides without object spread. */
+export function mergeScanKitOptions(base: ScanKitOptions,
+                                    overrides?: ScanKitOptions): ScanKitOptions {
+  return {
+    formats: overrides?.formats ?? base.formats,
+    multiMode: overrides?.multiMode ?? base.multiMode,
+    autoSelectSingle: overrides?.autoSelectSingle ?? base.autoSelectSingle,
+    enableWechatQr: overrides?.enableWechatQr ?? base.enableWechatQr,
+    showAlbum: overrides?.showAlbum ?? base.showAlbum,
+    showTorch: overrides?.showTorch ?? base.showTorch,
+    showClose: overrides?.showClose ?? base.showClose,
+    vibrateOnSuccess: overrides?.vibrateOnSuccess ?? base.vibrateOnSuccess,
+    title: overrides?.title ?? base.title,
+    hint: overrides?.hint ?? base.hint,
+    accentColor: overrides?.accentColor ?? base.accentColor,
+    scanMode: overrides?.scanMode ?? base.scanMode,
+    autoZoom: overrides?.autoZoom ?? base.autoZoom,
+  };
 }
 
 export function resolveScanKitOptions(options?: ScanKitOptions): ResolvedScanKitOptions {

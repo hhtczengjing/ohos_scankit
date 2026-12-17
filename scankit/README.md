@@ -170,6 +170,51 @@ const codes = await ScanKit.scanGallery(context, {
 
 图片识别同样先尝试微信，再使用 ScanKit 补充条码和兜底。微信识别前会处理常见 EXIF Orientation（1/3/6/8）。
 
+### 检测图片是否包含二维码
+
+适合在长按图片菜单中决定是否显示“识别二维码”入口：
+
+```ts
+const hasQr = await ScanKit.hasQrCode(context, imageSource);
+```
+
+`imageSource` 支持本地图片 URI 或调用方持有的 `image.PixelMap`。该方法只识别二维码，不显示 UI，也不会申请相机权限；无二维码返回 `false`，图片无法读取或识别失败时 reject。
+
+### 识别图片并在多码时让用户选择
+
+```ts
+const outcome = await ScanKit.recognizeQrCode(context, imageSource, {
+  title: '选择二维码',
+  accentColor: '#07C160',
+});
+
+if (outcome.status === 'selected' && outcome.result) {
+  console.info(outcome.result.value);
+} else if (outcome.status === 'none') {
+  // 图片中没有二维码
+} else if (outcome.status === 'canceled') {
+  // 用户关闭了多码选择页
+}
+```
+
+- 只有一个二维码时直接返回 `selected`，不弹窗；
+- 多个二维码时显示原图、标记和选择页，用户点选后返回对应结果；
+- 无码返回 `none`，用户取消返回 `canceled`；
+- 不直接接受 `http(s)` 网络图片，请先由宿主下载为本地 URI；
+- 传入 PixelMap 时，调用方负责保持其可用并在适当时机释放，SDK 不会 release、旋转或修改该对象。
+
+`enableWechatQr`、`title`、`accentColor` 等配置都有内置默认值（如 `enableWechatQr` 默认 `true`），单次调用不传即可。也可以在应用启动时设置全局默认值，单次 options 仍可覆盖：
+
+```ts
+ScanKit.setDefaultOptions({
+  enableWechatQr: true,
+  accentColor: '#0A59F7',
+  multiMode: true,
+});
+```
+
+`hasQrCode` / `recognizeQrCode` 会强制只识别二维码；全局或单次配置中的 `formats` 不会改变这一行为。
+
 ## 结果结构
 
 ```ts

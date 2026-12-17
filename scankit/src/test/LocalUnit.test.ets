@@ -1,6 +1,7 @@
 import { describe, expect, it } from '@ohos/hypium';
 import { scanCore } from '@kit.ScanKit';
 import {
+  mergeScanKitOptions,
   resolveScanKitOptions,
   ScanCodeResult,
   ScanFormat,
@@ -135,6 +136,24 @@ export default function localUnitTest(): void {
       const frame = resolveScanKitOptions({ scanMode: 'frame', autoZoom: false });
       expect(frame.scanMode).assertEqual('frame');
       expect(frame.autoZoom).assertFalse();
+    });
+
+    it('merges global defaults with per-call overrides', 0, () => {
+      const merged = mergeScanKitOptions({
+        enableWechatQr: false,
+        accentColor: '#123456',
+        title: 'Global title',
+      }, {
+        accentColor: '#ABCDEF',
+      });
+      expect(merged.enableWechatQr).assertFalse();
+      expect(merged.title).assertEqual('Global title');
+      expect(merged.accentColor).assertEqual('#ABCDEF');
+
+      const resolved = resolveScanKitOptions(merged);
+      expect(resolved.enableWechatQr).assertFalse();
+      expect(resolved.title).assertEqual('Global title');
+      expect(resolved.accentColor).assertEqual('#ABCDEF');
     });
   });
 

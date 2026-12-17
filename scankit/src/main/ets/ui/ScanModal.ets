@@ -1,10 +1,10 @@
 import { common } from '@kit.AbilityKit';
-import { ScanCodeResult, ScanKitOptions } from '../api/types';
+import { ResolvedScanKitOptions, ScanCodeResult } from '../api/types';
 import { ScanKitView } from './ScanKitView';
 
 export interface ScanModalParams {
   context: common.Context;
-  options?: ScanKitOptions;
+  options?: ResolvedScanKitOptions;
   widthVp: number;
   heightVp: number;
   onFinish: (result: ScanCodeResult | null) => void;

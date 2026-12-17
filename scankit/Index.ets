@@ -7,6 +7,11 @@ export {
   ScanCodeResult,
   ScanKitOptions,
   ResolvedScanKitOptions,
+  QrImageSource,
+  QrImageOptions,
+  QrImageRecognizeOptions,
+  QrImageRecognitionStatus,
+  QrImageRecognitionOutcome,
   ScanKitViewCallbacks,
   resolveScanKitOptions,
 } from './src/main/ets/api/types';

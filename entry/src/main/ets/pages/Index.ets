@@ -92,6 +92,21 @@ struct Index {
     }
   }
 
+  private async copyBundledImage(): Promise<string> {
+    const bytes = await this.context.resourceManager.getRawFileContent('qr_multi.png');
+    const path = `${this.context.filesDir}/qr_multi.png`;
+    const file = fs.openSync(path, fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE | fs.OpenMode.TRUNC);
+    try {
+      const buffer = bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
+        ? bytes.buffer
+        : bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+      fs.writeSync(file.fd, buffer);
+    } finally {
+      fs.closeSync(file);
+    }
+    return path;
+  }
+
   private async scanBundledMultiImage(): Promise<void> {
     if (this.busy) {
       return;
@@ -99,17 +114,8 @@ struct Index {
     this.busy = true;
     this.statusIsError = false;
     this.status = '正在识别内置多码图片…';
-    let file: fs.File | undefined = undefined;
     try {
-      const bytes = await this.context.resourceManager.getRawFileContent('qr_multi.png');
-      const path = `${this.context.filesDir}/qr_multi.png`;
-      file = fs.openSync(path, fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE | fs.OpenMode.TRUNC);
-      const buffer = bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
-        ? bytes.buffer
-        : bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
-      fs.writeSync(file.fd, buffer);
-      fs.closeSync(file);
-      file = undefined;
+      const path = await this.copyBundledImage();
 
       const results = await ScanKit.scanImage(this.context, path, this.buildOptions());
       console.info(`Bundled multi-image result count: ${results.length}`);
@@ -126,13 +132,53 @@ struct Index {
       this.statusIsError = true;
       this.status = `内置图片识别失败：${String(error)}`;
     } finally {
-      if (file !== undefined) {
-        try {
-          fs.closeSync(file);
-        } catch (error) {
-          console.warn(`Close sample file failed: ${String(error)}`);
-        }
+      this.busy = false;
+    }
+  }
+
+  private async checkBundledQr(): Promise<void> {
+    if (this.busy) {
+      return;
+    }
+    this.busy = true;
+    this.statusIsError = false;
+    this.status = '正在检测图片二维码…';
+    try {
+      const path = await this.copyBundledImage();
+      const hasQr = await ScanKit.hasQrCode(this.context, path);
+      this.status = `图片${hasQr ? '包含' : '不包含'}二维码`;
+    } catch (error) {
+      this.statusIsError = true;
+      this.status = `图片二维码检测失败：${String(error)}`;
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  private async recognizeBundledQr(): Promise<void> {
+    if (this.busy) {
+      return;
+    }
+    this.busy = true;
+    this.statusIsError = false;
+    this.status = '正在识别图片二维码…';
+    try {
+      const path = await this.copyBundledImage();
+      const outcome = await ScanKit.recognizeQrCode(this.context, path, {
+        title: '选择二维码',
+        accentColor: this.accentColor,
+      });
+      if (outcome.status === 'selected' && outcome.result !== undefined) {
+        this.showResult(outcome.result);
+      } else if (outcome.status === 'none') {
+        this.status = '图片中未识别到二维码';
+      } else {
+        this.status = '已取消选择';
       }
+    } catch (error) {
+      this.statusIsError = true;
+      this.status = `图片二维码识别失败：${String(error)}`;
+    } finally {
       this.busy = false;
     }
   }
@@ -290,7 +336,7 @@ struct Index {
         }
         .width('100%')
 
-        Button('识别内置多码图片')
+        Button('识别内置多码图片（返回数组）')
           .width('100%')
           .height(40)
           .backgroundColor(Color.Transparent)
@@ -300,6 +346,30 @@ struct Index {
           .onClick(() => {
             void this.scanBundledMultiImage();
           })
+
+        Row({ space: 12 }) {
+          Button('检测是否含二维码')
+            .layoutWeight(1)
+            .height(40)
+            .backgroundColor(Color.Transparent)
+            .fontColor('#079455')
+            .fontSize(14)
+            .enabled(!this.busy)
+            .onClick(() => {
+              void this.checkBundledQr();
+            })
+          Button('识别并选择结果')
+            .layoutWeight(1)
+            .height(40)
+            .backgroundColor(Color.Transparent)
+            .fontColor('#079455')
+            .fontSize(14)
+            .enabled(!this.busy)
+            .onClick(() => {
+              void this.recognizeBundledQr();
+            })
+        }
+        .width('100%')
 
         Column({ space: 10 }) {
           Text('扫描结果')
