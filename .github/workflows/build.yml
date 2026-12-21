@@ -10,8 +10,11 @@ permissions:
   contents: read
 
 concurrency:
-  group: build-${{ github.ref }}
+  group: build-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
+
+env:
+  OHPM_REGISTRY: https://ohpm.openharmony.cn/ohpm/
 
 jobs:
   build:
@@ -23,6 +26,14 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
+      - name: Cache ohpm packages
+        uses: actions/cache@v6
+        with:
+          path: ~/.ohpm/cache
+          key: ohpm-${{ runner.os }}-${{ hashFiles('**/oh-package.json5', '**/oh-package-lock.json5') }}
+          restore-keys: |
+            ohpm-${{ runner.os }}-
+
       - name: Setup HarmonyOS SDK
         uses: hhtczengjing/setup_ohos_sdk@v1
         with:
@@ -33,11 +44,10 @@ jobs:
         run: cp build-profile.json5.example build-profile.json5
 
       - name: Install ohpm dependencies
-        run: |
-          # The local override points at a sibling checkout that does not exist in CI.
-          # Fall back to @devzeng/wechat_qrcode published on the ohpm registry.
-          node -e "const fs=require('fs');const f='oh-package.json5';const p=JSON.parse(fs.readFileSync(f,'utf8'));delete p.overrides;fs.writeFileSync(f,JSON.stringify(p,null,2)+'\n')"
-          ohpm install --all --registry https://ohpm.openharmony.cn/ohpm/
+        run: ohpm install --all --registry "$OHPM_REGISTRY" --retry_times 3
+
+      - name: Lint
+        run: codelinter -p default
 
       - name: Build scankit HAR
         run: >
@@ -65,3 +75,5 @@ jobs:
             entry/build/default/outputs/default/entry-default-unsigned.hap
           if-no-files-found: error
           retention-days: 14
+          # HAR/HAP are already compressed archives.
+          compression-level: 0
