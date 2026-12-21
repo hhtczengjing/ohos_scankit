@@ -1,0 +1,67 @@
+name: Build
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build HAR and demo HAP
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup HarmonyOS SDK
+        uses: hhtczengjing/setup_ohos_sdk@v1
+        with:
+          # Matches the SDK generation used by this project (compatible with API 12).
+          version: '5.0.5.310'
+
+      - name: Prepare build profile
+        run: cp build-profile.json5.example build-profile.json5
+
+      - name: Install ohpm dependencies
+        run: |
+          # The local override points at a sibling checkout that does not exist in CI.
+          # Fall back to @devzeng/wechat_qrcode published on the ohpm registry.
+          node -e "const fs=require('fs');const f='oh-package.json5';const p=JSON.parse(fs.readFileSync(f,'utf8'));delete p.overrides;fs.writeFileSync(f,JSON.stringify(p,null,2)+'\n')"
+          ohpm install --all --registry https://ohpm.openharmony.cn/ohpm/
+
+      - name: Build scankit HAR
+        run: >
+          hvigorw --mode module
+          -p product=default
+          -p module=scankit@default
+          -p buildMode=release
+          -p debuggable=false
+          assembleHar --no-daemon
+
+      - name: Build demo HAP
+        run: >
+          hvigorw --mode module
+          -p product=default
+          -p module=entry@default
+          -p buildMode=debug
+          assembleHap --no-daemon
+
+      - name: Upload build outputs
+        uses: actions/upload-artifact@v7
+        with:
+          name: scankit-build-outputs
+          path: |
+            scankit/build/default/outputs/default/scankit.har
+            entry/build/default/outputs/default/entry-default-unsigned.hap
+          if-no-files-found: error
+          retention-days: 14
