@@ -3,15 +3,21 @@ name: Build
 on:
   push:
     branches: [master, main]
+    tags: ['V*']
   pull_request:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Existing tag to build and publish, for example V0.1.0'
+        required: false
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: build-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: build-${{ github.workflow }}-${{ github.event.inputs.release_tag || github.ref }}
+  cancel-in-progress: ${{ !(startsWith(github.ref, 'refs/tags/V') || (github.event_name == 'workflow_dispatch' && github.event.inputs.release_tag != '')) }}
 
 env:
   OHPM_REGISTRY: https://ohpm.openharmony.cn/ohpm/
@@ -25,6 +31,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.inputs.release_tag || github.ref }}
 
       - name: Cache ohpm packages
         uses: actions/cache@v6
@@ -77,3 +85,74 @@ jobs:
           retention-days: 14
           # HAR/HAP are already compressed archives.
           compression-level: 0
+
+  publish:
+    if: >-
+      (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/V')) ||
+      (github.event_name == 'workflow_dispatch' && github.event.inputs.release_tag != '')
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency:
+      group: ohpm-publish-${{ github.event.inputs.release_tag || github.ref_name }}
+      cancel-in-progress: false
+
+    steps:
+      - name: Download HAR artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: scankit-build-outputs
+          path: dist
+
+      - name: Setup ohpm
+        uses: hhtczengjing/setup_ohos_sdk@v1
+        with:
+          version: '5.0.5.310'
+
+      - name: Verify HAR version
+        id: har
+        env:
+          RELEASE_TAG: ${{ github.event.inputs.release_tag || github.ref_name }}
+          HAR_NAME: scankit.har
+        run: |
+          set -euo pipefail
+          har_file="$(find dist -type f -name "${HAR_NAME}" -print -quit)"
+          if [[ -z "${har_file}" ]]; then
+            echo "::error::${HAR_NAME} was not found in the downloaded artifact"
+            exit 1
+          fi
+
+          expected_version="${RELEASE_TAG#V}"
+          actual_version="$(tar -xOzf "${har_file}" package/oh-package.json5 \
+            | python3 -c 'import json, sys; print(json.load(sys.stdin)["version"])')"
+          if [[ "${actual_version}" != "${expected_version}" ]]; then
+            echo "::error::HAR version ${actual_version} does not match tag ${RELEASE_TAG}"
+            exit 1
+          fi
+
+          echo "path=${har_file}" >> "${GITHUB_OUTPUT}"
+
+      - name: Publish to ohpm
+        env:
+          HAR_FILE: ${{ steps.har.outputs.path }}
+          OHPM_PUBLISH_ID: ${{ secrets.OHPM_PUBLISH_ID }}
+          OHPM_PRIVATE_KEY: ${{ secrets.OHPM_PRIVATE_KEY }}
+          OHPM_KEY_PASSPHRASE: ${{ secrets.OHPM_KEY_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+
+          export HOME="${RUNNER_TEMP}/ohpm-home"
+          mkdir -p "${HOME}/.ssh_ohpm"
+          chmod 700 "${HOME}/.ssh_ohpm"
+          trap 'rm -f "${HOME}/.ssh_ohpm/ohpm" "${HOME}/.ohpm/.ohpmrc"' EXIT
+
+          printf '%s\n' "${OHPM_PRIVATE_KEY}" > "${HOME}/.ssh_ohpm/ohpm"
+          chmod 600 "${HOME}/.ssh_ohpm/ohpm"
+
+          ohpm config set publish_id "${OHPM_PUBLISH_ID}"
+          ohpm config set key_path "${HOME}/.ssh_ohpm/ohpm"
+          ohpm config set key_passphrase "${OHPM_KEY_PASSPHRASE}"
+          ohpm config set registry "https://ohpm.openharmony.cn/ohpm/"
+          ohpm config set publish_registry "https://ohpm.openharmony.cn/ohpm/"
+
+          ohpm publish "${HAR_FILE}"
