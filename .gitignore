@@ -19,7 +19,7 @@ node_modules/
 **/BuildProfile.ets
 **/src/main/ets/generated/
 
-# 工程级构建配置包含本机证书路径和密码密文，仅提交示例模板
+# 本地签名配置，模板见 build-profile.json5.example
 /build-profile.json5
 
 # Native / OpenCV 本地产物
